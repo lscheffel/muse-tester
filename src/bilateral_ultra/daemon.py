@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import uuid
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -10,6 +11,7 @@ from typing import Any
 from bilateral_ultra.envelope import EnvelopeValidationError, parse_unit
 
 GENESIS_PREV_HASH = "0" * 64
+ALLOWED_PARTICIPANTS: frozenset[str] = frozenset({"gemini", "gpt", "dexter"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,14 +42,28 @@ def compute_act_hash(payload_without_hash: dict[str, Any]) -> str:
 
 
 def load_chain(atos_dir: Path) -> list[ActRecord]:
-    """Load and order all acts by walking prev_hash -> act_hash links from genesis."""
+    """Load, verify hashes/sequence/uniqueness, and order acts from genesis."""
     if not atos_dir.exists():
         return []
 
     by_prev: dict[str, ActRecord] = {}
-    for path in atos_dir.glob("*.json"):
+    seen_ids: set[str] = set()
+    for path in sorted(atos_dir.glob("*.json")):
         raw = json.loads(path.read_text(encoding="utf-8"))
         record = ActRecord(**raw)
+        if record.act_id in seen_ids:
+            raise ValueError(f"Duplicate act_id in ledger: {record.act_id}")
+        seen_ids.add(record.act_id)
+
+        payload_without_hash = asdict(record)
+        payload_without_hash.pop("act_hash")
+        expected_hash = compute_act_hash(payload_without_hash)
+        if record.act_hash != expected_hash:
+            raise ValueError(
+                f"Tampered act detected for {record.act_id}: "
+                f"expected {expected_hash}, got {record.act_hash}"
+            )
+
         if record.prev_hash in by_prev:
             raise ValueError(f"Fork detected in ledger at prev_hash={record.prev_hash}")
         by_prev[record.prev_hash] = record
@@ -57,10 +73,17 @@ def load_chain(atos_dir: Path) -> list[ActRecord]:
 
     ordered: list[ActRecord] = []
     cursor = GENESIS_PREV_HASH
+    expected_seq = 1
     while cursor in by_prev:
         current = by_prev.pop(cursor)
+        if current.seq != expected_seq:
+            raise ValueError(
+                f"Invalid sequence for {current.act_id}: "
+                f"expected {expected_seq}, got {current.seq}"
+            )
         ordered.append(current)
         cursor = current.act_hash
+        expected_seq += 1
 
     if by_prev:
         raise ValueError("Disconnected acts found in ledger")
@@ -138,6 +161,8 @@ def append_act(
     record = ActRecord(act_hash=act_hash, **body)
 
     target_file = atos_dir / f"{resolved_act_id}.json"
+    if target_file.exists():
+        raise FileExistsError(f"Refusing to overwrite existing act: {target_file}")
     target_file.write_text(
         json.dumps(asdict(record), indent=2, ensure_ascii=False) + "\n",
         encoding="utf-8",
@@ -146,7 +171,52 @@ def append_act(
     return record
 
 
-def process_once(bilateral_root: Path) -> list[ActRecord]:
+def _unique_defect_path(inbox: Path, original_name: str) -> Path:
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+    suffix = uuid.uuid4().hex[:8]
+    candidate = inbox / f"DEFECT-{stamp}-{suffix}-{original_name}"
+    while candidate.exists():
+        suffix = uuid.uuid4().hex[:8]
+        candidate = inbox / f"DEFECT-{stamp}-{suffix}-{original_name}"
+    return candidate
+
+
+def _return_defect(
+    *,
+    inbox: Path,
+    unit_file: Path,
+    raw_text: str,
+    defect_msg: str,
+    atos_dir: Path,
+    index_path: Path,
+    emissor_name: str,
+    ciclo: str,
+    unit_id: str,
+) -> ActRecord:
+    inbox.mkdir(parents=True, exist_ok=True)
+    returned_file = _unique_defect_path(inbox, unit_file.name)
+    returned_file.write_text(
+        f"[DEFECT] {defect_msg}\n\n{raw_text}",
+        encoding="utf-8",
+    )
+    act = append_act(
+        atos_dir,
+        index_path,
+        kind="defect",
+        ciclo=ciclo,
+        emissor=emissor_name,
+        receptor=emissor_name,
+        unit_id=unit_id,
+        defect=defect_msg,
+    )
+    unit_file.unlink()
+    return act
+
+
+def process_once(
+    bilateral_root: Path,
+    allowed_participants: frozenset[str] = ALLOWED_PARTICIPANTS,
+) -> list[ActRecord]:
     """Scan portas/*/porta-saida, validate units, route or return defects, and log acts."""
     portas_dir = bilateral_root / "portas"
     atos_dir = bilateral_root / "ledger" / "atos"
@@ -170,31 +240,59 @@ def process_once(bilateral_root: Path) -> list[ActRecord]:
             try:
                 envelope, _ = parse_unit(raw_text)
             except EnvelopeValidationError as exc:
-                defect_msg = str(exc)
-                inbox.mkdir(parents=True, exist_ok=True)
-                returned_file = inbox / f"DEFECT-{unit_file.name}"
-                returned_file.write_text(
-                    f"[DEFECT] {defect_msg}\n\n{raw_text}",
-                    encoding="utf-8",
+                recorded.append(
+                    _return_defect(
+                        inbox=inbox,
+                        unit_file=unit_file,
+                        raw_text=raw_text,
+                        defect_msg=str(exc),
+                        atos_dir=atos_dir,
+                        index_path=index_path,
+                        emissor_name=emissor_name,
+                        ciclo="unknown",
+                        unit_id=unit_file.stem,
+                    )
                 )
-                unit_file.unlink()
-                act = append_act(
-                    atos_dir,
-                    index_path,
-                    kind="defect",
-                    ciclo="unknown",
-                    emissor=emissor_name,
-                    receptor=emissor_name,
-                    unit_id=unit_file.stem,
-                    defect=defect_msg,
+                continue
+
+            if envelope.emissor != emissor_name:
+                recorded.append(
+                    _return_defect(
+                        inbox=inbox,
+                        unit_file=unit_file,
+                        raw_text=raw_text,
+                        defect_msg=(
+                            f"Emissor mismatch: declared '{envelope.emissor}' "
+                            f"in porta-saida '{emissor_name}'"
+                        ),
+                        atos_dir=atos_dir,
+                        index_path=index_path,
+                        emissor_name=emissor_name,
+                        ciclo=envelope.ciclo,
+                        unit_id=envelope.id,
+                    )
                 )
-                recorded.append(act)
+                continue
+
+            if envelope.receptor not in allowed_participants:
+                recorded.append(
+                    _return_defect(
+                        inbox=inbox,
+                        unit_file=unit_file,
+                        raw_text=raw_text,
+                        defect_msg=f"Invalid or disallowed receptor: '{envelope.receptor}'",
+                        atos_dir=atos_dir,
+                        index_path=index_path,
+                        emissor_name=emissor_name,
+                        ciclo=envelope.ciclo,
+                        unit_id=envelope.id,
+                    )
+                )
                 continue
 
             receptor_inbox = portas_dir / envelope.receptor / "porta-entrada"
             receptor_inbox.mkdir(parents=True, exist_ok=True)
             (receptor_inbox / unit_file.name).write_text(raw_text, encoding="utf-8")
-            unit_file.unlink()
 
             act = append_act(
                 atos_dir,
@@ -209,6 +307,7 @@ def process_once(bilateral_root: Path) -> list[ActRecord]:
                     "diff_sha256": envelope.codigo_ref.diff_sha256,
                 },
             )
+            unit_file.unlink()
             recorded.append(act)
 
     return recorded

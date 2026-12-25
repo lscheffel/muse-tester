@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from unittest.mock import patch
+
+import pytest
 
 from bilateral_ultra.daemon import (
     GENESIS_PREV_HASH,
@@ -75,9 +78,9 @@ def test_defect_without_seal_returned_to_sender(tmp_path: Path) -> None:
     assert CLOSING_SEAL in acts[0].defect
     assert not outbox_file.exists()
     assert not (tmp_path / "portas" / "gpt" / "porta-entrada" / "bad.txt").exists()
-    returned = tmp_path / "portas" / "gemini" / "porta-entrada" / "DEFECT-bad.txt"
-    assert returned.exists()
-    assert "[DEFECT]" in returned.read_text(encoding="utf-8")
+    returned_files = list((tmp_path / "portas" / "gemini" / "porta-entrada").glob("DEFECT-*-bad.txt"))
+    assert len(returned_files) == 1
+    assert "[DEFECT]" in returned_files[0].read_text(encoding="utf-8")
 
 
 def test_chain_three_acts_and_index_order(tmp_path: Path) -> None:
@@ -131,3 +134,99 @@ def test_chain_three_acts_and_index_order(tmp_path: Path) -> None:
         "aaa-second",
         "mmm-third",
     ]
+
+
+@pytest.mark.parametrize("bad_receptor", ["../gpt", "claude", "/tmp/evil"])
+def test_malicious_or_unknown_receptor_rejected(tmp_path: Path, bad_receptor: str) -> None:
+    _setup_portas(tmp_path)
+    outbox_file = tmp_path / "portas" / "gemini" / "porta-saida" / "u-bad-rec.txt"
+    outbox_file.write_text(_make_valid_unit(receptor=bad_receptor), encoding="utf-8")
+
+    acts = process_once(tmp_path)
+
+    assert len(acts) == 1
+    assert acts[0].kind == "defect"
+    assert acts[0].defect is not None
+    assert "receptor" in acts[0].defect
+    assert not outbox_file.exists()
+    returned = list((tmp_path / "portas" / "gemini" / "porta-entrada").glob("DEFECT-*-u-bad-rec.txt"))
+    assert len(returned) == 1
+
+
+def test_divergent_emissor_rejected(tmp_path: Path) -> None:
+    _setup_portas(tmp_path)
+    outbox_file = tmp_path / "portas" / "gemini" / "porta-saida" / "u-spoof.txt"
+    outbox_file.write_text(_make_valid_unit(emissor="gpt", receptor="dexter"), encoding="utf-8")
+
+    acts = process_once(tmp_path)
+
+    assert len(acts) == 1
+    assert acts[0].kind == "defect"
+    assert acts[0].defect is not None
+    assert "Emissor mismatch" in acts[0].defect
+    assert not outbox_file.exists()
+    assert not (tmp_path / "portas" / "dexter" / "porta-entrada" / "u-spoof.txt").exists()
+
+
+def test_tampered_act_hash_rejected_by_load_chain(tmp_path: Path) -> None:
+    atos_dir = tmp_path / "ledger" / "atos"
+    index_path = tmp_path / "ledger" / "indice.json"
+    append_act(
+        atos_dir,
+        index_path,
+        kind="genesis",
+        ciclo="ciclo-real-002",
+        emissor="dexter",
+        receptor="all",
+        unit_id="g-1",
+        act_id="ato-0001",
+    )
+
+    act_file = atos_dir / "ato-0001.json"
+    tampered = json.loads(act_file.read_text(encoding="utf-8"))
+    tampered["unit_id"] = "tampered-id"
+    act_file.write_text(json.dumps(tampered), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Tampered act detected"):
+        load_chain(atos_dir)
+
+
+def test_act_id_collision_does_not_overwrite(tmp_path: Path) -> None:
+    atos_dir = tmp_path / "ledger" / "atos"
+    index_path = tmp_path / "ledger" / "indice.json"
+    append_act(
+        atos_dir,
+        index_path,
+        kind="genesis",
+        ciclo="ciclo-real-002",
+        emissor="dexter",
+        receptor="all",
+        unit_id="g-1",
+        act_id="ato-fixed",
+    )
+
+    with pytest.raises(FileExistsError, match="Refusing to overwrite"):
+        append_act(
+            atos_dir,
+            index_path,
+            kind="transport",
+            ciclo="ciclo-real-002",
+            emissor="gemini",
+            receptor="gpt",
+            unit_id="u-2",
+            act_id="ato-fixed",
+        )
+
+
+def test_ledger_persistence_failure_preserves_unit(tmp_path: Path) -> None:
+    _setup_portas(tmp_path)
+    outbox_file = tmp_path / "portas" / "gemini" / "porta-saida" / "bad.txt"
+    outbox_file.write_text('{"id": "bad"}', encoding="utf-8")
+
+    with (
+        patch("bilateral_ultra.daemon.append_act", side_effect=OSError("disk full")),
+        pytest.raises(OSError, match="disk full"),
+    ):
+        process_once(tmp_path)
+
+    assert outbox_file.exists()
