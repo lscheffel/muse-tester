@@ -23,7 +23,7 @@ def _valid_payload() -> dict[str, object]:
         "codigo_ref": {
             "schema_version": 1,
             "repo": "lscheffel/muse-tester",
-            "commit_sha": "abc1234",
+            "commit_sha": "40f0427791cac972147a5705b22e8b37a705929e",
             "diff_sha256": "deadbeef" * 8,
             "paths": ["src/bilateral_ultra/envelope.py"],
         },
@@ -101,4 +101,26 @@ def test_invalid_json_fails() -> None:
     unit_text = f"{{not valid json\n{CLOSING_SEAL}\nBody"
 
     with pytest.raises(EnvelopeValidationError, match="Invalid JSON"):
+        parse_unit(unit_text)
+
+
+def test_invalid_commit_sha_format_fails() -> None:
+    payload = _valid_payload()
+    codigo_ref = dict(payload["codigo_ref"])  # type: ignore[arg-type]
+    codigo_ref["commit_sha"] = "40f0427"
+    payload["codigo_ref"] = codigo_ref
+    unit_text = f"{json.dumps(payload)}\n{CLOSING_SEAL}\nBody"
+
+    with pytest.raises(EnvelopeValidationError, match="commit_sha"):
+        parse_unit(unit_text)
+
+
+def test_invalid_diff_sha256_format_fails() -> None:
+    payload = _valid_payload()
+    codigo_ref = dict(payload["codigo_ref"])  # type: ignore[arg-type]
+    codigo_ref["diff_sha256"] = "not-a-64-hex-digest"
+    payload["codigo_ref"] = codigo_ref
+    unit_text = f"{json.dumps(payload)}\n{CLOSING_SEAL}\nBody"
+
+    with pytest.raises(EnvelopeValidationError, match="diff_sha256"):
         parse_unit(unit_text)

@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from typing import Any
 
 CLOSING_SEAL = "---SELO-FECHAMENTO---"
+HEX_40_RE = re.compile(r"^[0-9a-f]{40}$")
+HEX_64_RE = re.compile(r"^[0-9a-f]{64}$")
 
 REQUIRED_ENVELOPE_FIELDS: tuple[str, ...] = (
     "id",
@@ -85,6 +88,16 @@ def _parse_code_ref(raw: Any) -> CodeRef:
             raise EnvelopeValidationError(
                 f"Incomplete or invalid codigo_ref: '{str_field}' must be a non-empty string"
             )
+
+    if not HEX_40_RE.match(raw["commit_sha"]):
+        raise EnvelopeValidationError(
+            "Invalid codigo_ref: 'commit_sha' must be a 40-character lowercase hex SHA-1"
+        )
+
+    if not HEX_64_RE.match(raw["diff_sha256"]):
+        raise EnvelopeValidationError(
+            "Invalid codigo_ref: 'diff_sha256' must be a 64-character lowercase hex SHA-256"
+        )
 
     paths = raw["paths"]
     if not isinstance(paths, list) or not all(
