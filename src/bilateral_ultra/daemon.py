@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import uuid
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
@@ -12,6 +13,7 @@ from bilateral_ultra.envelope import EnvelopeValidationError, parse_unit
 
 GENESIS_PREV_HASH = "0" * 64
 ALLOWED_PARTICIPANTS: frozenset[str] = frozenset({"gemini", "gpt", "dexter"})
+SAFE_ACT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,6 +145,8 @@ def append_act(
     seq = len(chain) + 1
     timestamp = datetime.now(UTC).isoformat()
     resolved_act_id = act_id or f"ato-{seq:04d}-{kind}"
+    if not SAFE_ACT_ID_RE.match(resolved_act_id):
+        raise ValueError(f"Unsafe act_id: {resolved_act_id!r}")
 
     body: dict[str, Any] = {
         "act_id": resolved_act_id,
@@ -199,16 +203,20 @@ def _return_defect(
         f"[DEFECT] {defect_msg}\n\n{raw_text}",
         encoding="utf-8",
     )
-    act = append_act(
-        atos_dir,
-        index_path,
-        kind="defect",
-        ciclo=ciclo,
-        emissor=emissor_name,
-        receptor=emissor_name,
-        unit_id=unit_id,
-        defect=defect_msg,
-    )
+    try:
+        act = append_act(
+            atos_dir,
+            index_path,
+            kind="defect",
+            ciclo=ciclo,
+            emissor=emissor_name,
+            receptor=emissor_name,
+            unit_id=unit_id,
+            defect=defect_msg,
+        )
+    except Exception:
+        returned_file.unlink(missing_ok=True)
+        raise
     unit_file.unlink()
     return act
 
@@ -228,6 +236,8 @@ def process_once(
 
     for model_dir in sorted(p for p in portas_dir.iterdir() if p.is_dir()):
         emissor_name = model_dir.name
+        if emissor_name not in allowed_participants:
+            continue
         outbox = model_dir / "porta-saida"
         inbox = model_dir / "porta-entrada"
         if not outbox.exists():
@@ -292,21 +302,44 @@ def process_once(
 
             receptor_inbox = portas_dir / envelope.receptor / "porta-entrada"
             receptor_inbox.mkdir(parents=True, exist_ok=True)
-            (receptor_inbox / unit_file.name).write_text(raw_text, encoding="utf-8")
+            dest_file = receptor_inbox / unit_file.name
+            if dest_file.exists():
+                recorded.append(
+                    _return_defect(
+                        inbox=inbox,
+                        unit_file=unit_file,
+                        raw_text=raw_text,
+                        defect_msg=(
+                            f"Destination collision: '{unit_file.name}' already exists "
+                            f"in '{envelope.receptor}/porta-entrada'"
+                        ),
+                        atos_dir=atos_dir,
+                        index_path=index_path,
+                        emissor_name=emissor_name,
+                        ciclo=envelope.ciclo,
+                        unit_id=envelope.id,
+                    )
+                )
+                continue
 
-            act = append_act(
-                atos_dir,
-                index_path,
-                kind="transport",
-                ciclo=envelope.ciclo,
-                emissor=envelope.emissor,
-                receptor=envelope.receptor,
-                unit_id=envelope.id,
-                refs={
-                    "commit_sha": envelope.codigo_ref.commit_sha,
-                    "diff_sha256": envelope.codigo_ref.diff_sha256,
-                },
-            )
+            dest_file.write_text(raw_text, encoding="utf-8")
+            try:
+                act = append_act(
+                    atos_dir,
+                    index_path,
+                    kind="transport",
+                    ciclo=envelope.ciclo,
+                    emissor=envelope.emissor,
+                    receptor=envelope.receptor,
+                    unit_id=envelope.id,
+                    refs={
+                        "commit_sha": envelope.codigo_ref.commit_sha,
+                        "diff_sha256": envelope.codigo_ref.diff_sha256,
+                    },
+                )
+            except Exception:
+                dest_file.unlink(missing_ok=True)
+                raise
             unit_file.unlink()
             recorded.append(act)
 

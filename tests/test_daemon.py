@@ -230,3 +230,84 @@ def test_ledger_persistence_failure_preserves_unit(tmp_path: Path) -> None:
         process_once(tmp_path)
 
     assert outbox_file.exists()
+    assert list((tmp_path / "portas" / "gemini" / "porta-entrada").glob("DEFECT-*")) == []
+
+
+def test_destination_collision_returns_defect_without_overwriting(tmp_path: Path) -> None:
+    _setup_portas(tmp_path)
+    existing_dest = tmp_path / "portas" / "gpt" / "porta-entrada" / "u-001.txt"
+    existing_dest.write_text("existing-unit-content", encoding="utf-8")
+
+    outbox_file = tmp_path / "portas" / "gemini" / "porta-saida" / "u-001.txt"
+    outbox_file.write_text(_make_valid_unit(), encoding="utf-8")
+
+    acts = process_once(tmp_path)
+
+    assert len(acts) == 1
+    assert acts[0].kind == "defect"
+    assert acts[0].defect is not None
+    assert "Destination collision" in acts[0].defect
+    assert existing_dest.read_text(encoding="utf-8") == "existing-unit-content"
+    assert not outbox_file.exists()
+    returned = list((tmp_path / "portas" / "gemini" / "porta-entrada").glob("DEFECT-*-u-001.txt"))
+    assert len(returned) == 1
+
+
+def test_transport_ledger_failure_rolls_back_orphan_and_retry_is_idempotent(
+    tmp_path: Path,
+) -> None:
+    _setup_portas(tmp_path)
+    outbox_file = tmp_path / "portas" / "gemini" / "porta-saida" / "u-001.txt"
+    outbox_file.write_text(_make_valid_unit(), encoding="utf-8")
+
+    with (
+        patch("bilateral_ultra.daemon.append_act", side_effect=OSError("disk full")),
+        pytest.raises(OSError, match="disk full"),
+    ):
+        process_once(tmp_path)
+
+    dest_file = tmp_path / "portas" / "gpt" / "porta-entrada" / "u-001.txt"
+    assert outbox_file.exists()
+    assert not dest_file.exists()
+
+    acts = process_once(tmp_path)
+    assert len(acts) == 1
+    assert acts[0].kind == "transport"
+    assert not outbox_file.exists()
+    assert dest_file.exists()
+
+    acts_again = process_once(tmp_path)
+    assert acts_again == []
+    assert len(load_chain(tmp_path / "ledger" / "atos")) == 1
+
+
+def test_unsafe_act_id_rejected(tmp_path: Path) -> None:
+    atos_dir = tmp_path / "ledger" / "atos"
+    index_path = tmp_path / "ledger" / "indice.json"
+
+    with pytest.raises(ValueError, match="Unsafe act_id"):
+        append_act(
+            atos_dir,
+            index_path,
+            kind="genesis",
+            ciclo="ciclo-real-002",
+            emissor="dexter",
+            receptor="all",
+            unit_id="g-1",
+            act_id="../escape",
+        )
+
+
+def test_disallowed_emissor_dir_ignored(tmp_path: Path) -> None:
+    _setup_portas(tmp_path)
+    rogue_outbox = tmp_path / "portas" / "rogue" / "porta-saida"
+    rogue_outbox.mkdir(parents=True, exist_ok=True)
+    (rogue_outbox / "u-rogue.txt").write_text(
+        _make_valid_unit(emissor="rogue", receptor="gpt"),
+        encoding="utf-8",
+    )
+
+    acts = process_once(tmp_path)
+
+    assert acts == []
+    assert not (tmp_path / "portas" / "gpt" / "porta-entrada" / "u-rogue.txt").exists()
