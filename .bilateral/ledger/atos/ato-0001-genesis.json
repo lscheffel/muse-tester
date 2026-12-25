@@ -1,0 +1,20 @@
+{
+  "act_id": "ato-0001-genesis",
+  "seq": 1,
+  "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+  "act_hash": "8e2001b916154e7ec7f1ee0e12bb67a5cac7deabfbbb58abe00c8b8d96a6753f",
+  "timestamp": "2026-12-25T17:22:17.279116+00:00",
+  "kind": "genesis",
+  "ciclo": "ciclo-real-001",
+  "emissor": "dexter",
+  "receptor": "all",
+  "unit_id": "abertura-ciclo-real-002",
+  "defect": null,
+  "refs": {
+    "closed_cycle": "ciclo-real-001",
+    "commits": [
+      "40f0427791cac972147a5705b22e8b37a705929e",
+      "d121d990c390d4975178df24e6d6e000ea53a2a3"
+    ]
+  }
+}
