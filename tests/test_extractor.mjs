@@ -6,6 +6,8 @@ const require = createRequire(import.meta.url);
 const {
   CLOSING_SEAL,
   findAssistantBlocks,
+  extractAssistantText,
+  hasSealOutsideUserBubble,
   extractCandidateUnit,
   createStabilityTracker
 } = require("../extensao/extractor.js");
@@ -149,4 +151,38 @@ test("findAssistantBlocks uses layered selector data-conversation-role and integ
 test("findAssistantBlocks returns empty when no selector matches", () => {
   const emptyDoc = { querySelectorAll: () => [] };
   assert.deepEqual(findAssistantBlocks(emptyDoc), []);
+});
+
+test("extractAssistantText climbs from 14-char label to turn ancestor and ignores user bubble", () => {
+  const assistantUnit = makeUnitText({ id: "u-assistant-001" });
+  const userUnit = makeUnitText({ id: "u-user-fake" });
+
+  const turnEl = {
+    innerText: `ChatGPT disse:\n${assistantUnit}`,
+    closest: (sel) => (sel === "[data-turn-key]" ? turnEl : null)
+  };
+  const labelEl = {
+    innerText: "ChatGPT disse:",
+    closest: (sel) => (sel === "[data-turn-key]" ? turnEl : null)
+  };
+  const userEl = {
+    innerText: userUnit,
+    closest: (sel) => (sel === '[data-user-message-bubble="true"]' ? userEl : null)
+  };
+
+  assert.equal(extractAssistantText(userEl), "");
+  const extracted = extractAssistantText(labelEl);
+  const candidate = extractCandidateUnit(extracted);
+  assert.ok(candidate);
+  assert.equal(candidate.unitId, "u-assistant-001");
+});
+
+test("hasSealOutsideUserBubble ignores seal inside user bubble", () => {
+  const userUnit = makeUnitText({ id: "u-user-fake" });
+  const docOnlyUser = {
+    body: { innerText: userUnit },
+    querySelectorAll: (sel) =>
+      sel === '[data-user-message-bubble="true"]' ? [{ innerText: userUnit }] : []
+  };
+  assert.equal(hasSealOutsideUserBubble(docOnlyUser), false);
 });

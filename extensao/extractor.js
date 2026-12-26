@@ -111,12 +111,63 @@
     };
   }
 
+  function isInsideUserBubble(el) {
+    if (!el || typeof el.closest !== "function") return false;
+    return Boolean(el.closest('[data-user-message-bubble="true"]'));
+  }
+
+  function extractTurnTextWithoutUserBubble(turnEl, labelEl) {
+    if (!turnEl) return "";
+    if (typeof turnEl.cloneNode === "function") {
+      const clone = turnEl.cloneNode(true);
+      if (typeof clone.querySelectorAll === "function") {
+        clone.querySelectorAll('[data-user-message-bubble="true"]').forEach((n) => n.remove());
+        clone.querySelectorAll('[data-conversation-role="assistant"]').forEach((n) => n.remove());
+      }
+      return (clone.innerText || clone.textContent || "").trim();
+    }
+    const labelText = labelEl ? (labelEl.innerText || labelEl.textContent || "").trim() : "";
+    const fullText = (turnEl.innerText || turnEl.textContent || "").trim();
+    return labelText && fullText.startsWith(labelText)
+      ? fullText.slice(labelText.length).trim()
+      : fullText;
+  }
+
+  function extractAssistantText(block) {
+    if (!block || isInsideUserBubble(block)) return "";
+    const directText = (block.innerText || block.textContent || "").trim();
+    if (directText.length >= 50) {
+      return directText;
+    }
+    const turnEl =
+      (typeof block.closest === "function" && block.closest("[data-turn-key]")) ||
+      block.parentElement;
+    if (!turnEl || isInsideUserBubble(turnEl)) return "";
+    return extractTurnTextWithoutUserBubble(turnEl, block);
+  }
+
+  function hasSealOutsideUserBubble(doc) {
+    if (!doc || !doc.body) return false;
+    const bodyText = (doc.body.innerText || doc.body.textContent || "");
+    if (!bodyText.includes(CLOSING_SEAL)) return false;
+    if (typeof doc.querySelectorAll !== "function") return true;
+    let total = bodyText.split(CLOSING_SEAL).length - 1;
+    const userBubbles = doc.querySelectorAll('[data-user-message-bubble="true"]');
+    for (const ub of userBubbles) {
+      const ubText = (ub.innerText || ub.textContent || "");
+      total -= ubText.split(CLOSING_SEAL).length - 1;
+    }
+    return total > 0;
+  }
+
   function findAssistantBlocks(doc) {
     if (!doc || typeof doc.querySelectorAll !== "function") return [];
     for (const selector of ASSISTANT_SELECTORS) {
-      const nodes = doc.querySelectorAll(selector);
-      if (nodes && nodes.length > 0) {
-        return Array.from(nodes);
+      const nodes = Array.from(doc.querySelectorAll(selector)).filter(
+        (n) => !isInsideUserBubble(n)
+      );
+      if (nodes.length > 0) {
+        return nodes;
       }
     }
     return [];
@@ -126,6 +177,9 @@
     CLOSING_SEAL,
     ASSISTANT_SELECTORS,
     REQUIRED_FIELDS,
+    isInsideUserBubble,
+    extractAssistantText,
+    hasSealOutsideUserBubble,
     findAssistantBlocks,
     extractCandidateUnit,
     simpleHash,

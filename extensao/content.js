@@ -2,8 +2,9 @@
   "use strict";
 
   const {
-    CLOSING_SEAL,
     findAssistantBlocks,
+    extractAssistantText,
+    hasSealOutsideUserBubble,
     extractCandidateUnit,
     createStabilityTracker
   } = globalThis.BilateralExtractor;
@@ -12,6 +13,20 @@
   const DEBOUNCE_MS = 800;
   const HEALTH_INTERVAL_MS = 30000;
   let timerId = null;
+  let healthIntervalId = null;
+  let observer = null;
+
+  function isContextValid() {
+    return typeof chrome !== "undefined" && Boolean(chrome.runtime && chrome.runtime.id);
+  }
+
+  function teardownIfInvalid() {
+    if (isContextValid()) return false;
+    if (observer) observer.disconnect();
+    if (timerId !== null) clearTimeout(timerId);
+    if (healthIntervalId !== null) clearInterval(healthIntervalId);
+    return true;
+  }
 
   let healthState = "verificando host...";
   let healthColor = "#6b7280";
@@ -38,38 +53,50 @@
   }
 
   function checkHostHealth() {
-    chrome.runtime.sendMessage({ type: "PING_HOST" }, (response) => {
-      if (chrome.runtime.lastError || !response) {
-        healthState = "host offline";
-        healthColor = "#ef4444";
-      } else if (response.status === "ok") {
-        healthState = "host ok";
-        healthColor = "#3b82f6";
-      } else if (response.status === "nao_configurado") {
-        healthState = "host nao configurado";
-        healthColor = "#f59e0b";
-      } else {
-        healthState = "host offline";
-        healthColor = "#ef4444";
-      }
-      renderBadge();
-    });
+    if (teardownIfInvalid()) return;
+    try {
+      chrome.runtime.sendMessage({ type: "PING_HOST" }, (response) => {
+        if (teardownIfInvalid()) return;
+        if (chrome.runtime.lastError || !response) {
+          healthState = "host offline";
+          healthColor = "#ef4444";
+        } else if (response.status === "ok") {
+          healthState = "host ok";
+          healthColor = "#3b82f6";
+        } else if (response.status === "nao_configurado") {
+          healthState = "host nao configurado";
+          healthColor = "#f59e0b";
+        } else {
+          healthState = "host offline";
+          healthColor = "#ef4444";
+        }
+        renderBadge();
+      });
+    } catch {
+      teardownIfInvalid();
+    }
   }
 
   function scheduleScan() {
+    if (teardownIfInvalid()) return;
     if (timerId !== null) clearTimeout(timerId);
     timerId = setTimeout(scanAssistantMessages, DEBOUNCE_MS);
   }
 
   function scanAssistantMessages() {
+    if (teardownIfInvalid()) return;
     const blocks = findAssistantBlocks(document);
     if (blocks.length === 0) {
-      const pageText = (document.body && (document.body.innerText || document.body.textContent)) || "";
-      if (pageText.includes(CLOSING_SEAL)) {
+      if (hasSealOutsideUserBubble(document)) {
         captureState = "seletor nao encontrado";
         renderBadge();
       }
       return;
+    }
+
+    if (captureState === "seletor nao encontrado") {
+      captureState = "observando";
+      renderBadge();
     }
 
     let needsReschedule = false;
@@ -78,7 +105,7 @@
         el.getAttribute("data-turn-key") ||
         el.getAttribute("data-message-id") ||
         `assistant-${idx}`;
-      const text = (el.innerText || el.textContent || "").trim();
+      const text = extractAssistantText(el);
       if (!text) return;
 
       const res = tracker.checkStable(key, text);
@@ -134,8 +161,8 @@
   renderBadge();
   checkHostHealth();
   scanAssistantMessages();
-  setInterval(checkHostHealth, HEALTH_INTERVAL_MS);
+  healthIntervalId = setInterval(checkHostHealth, HEALTH_INTERVAL_MS);
 
-  const observer = new MutationObserver(scheduleScan);
+  observer = new MutationObserver(scheduleScan);
   observer.observe(document.body, { childList: true, subtree: true, characterData: true });
 })();
