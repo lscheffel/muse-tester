@@ -1,0 +1,17 @@
+{
+  "act_id": "ato-0002-transport",
+  "seq": 2,
+  "prev_hash": "8e2001b916154e7ec7f1ee0e12bb67a5cac7deabfbbb58abe00c8b8d96a6753f",
+  "act_hash": "e5720886df3859dc9a5c896cbefad68b2282ccd7ca929ce72ea851a0f2b33d07",
+  "timestamp": "2026-12-26T03:50:15.416464+00:00",
+  "kind": "transport",
+  "ciclo": "ciclo-real-003",
+  "emissor": "gpt",
+  "receptor": "dexter",
+  "unit_id": "unidade-captura-001",
+  "defect": null,
+  "refs": {
+    "commit_sha": "b202c06435ef4f673ffc644221693174a485065d",
+    "diff_sha256": "ab3415c788c4ae3af800c170e324003f7dc821b7f6d18dcca4238eb5708757fb"
+  }
+}

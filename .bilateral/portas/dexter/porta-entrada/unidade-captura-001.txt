@@ -1,0 +1,3 @@
+{"id":"unidade-captura-001","ciclo":"ciclo-real-003","emissor":"gpt","receptor":"dexter","papel":"adjudicador","codigo_ref":{"schema_version":1,"repo":"lscheffel/muse-tester","commit_sha":"b202c06435ef4f673ffc644221693174a485065d","diff_sha256":"ab3415c788c4ae3af800c170e324003f7dc821b7f6d18dcca4238eb5708757fb","paths":["extensao/content.js"]},"decisao":"Unidade falsa de teste de captura via extensao DOM; nenhum codigo novo, apenas prova de transporte automatico.","acao_esperada":"confirmar captura automatica no ledger","evidencia":"extensao instalada no Edge, host ok","risco":"nenhum, unidade de teste declarada","estado":"pronta"}
+---SELO-FECHAMENTO---
+Teste de captura automatica da extensao Bilateral Ultra.
