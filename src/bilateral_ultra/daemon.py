@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import tempfile
 import uuid
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
@@ -39,9 +41,13 @@ def _canonical_json(data: dict[str, Any]) -> str:
 
 
 def _write_exclusive(path: Path, content: str) -> None:
-    """Atomically create a new file; raise FileExistsError if it already exists."""
+    """Atomically create a new file; clean up partial file if write fails."""
     with path.open("x", encoding="utf-8") as fh:
-        fh.write(content)
+        try:
+            fh.write(content)
+        except Exception:
+            path.unlink(missing_ok=True)
+            raise
 
 
 def compute_act_hash(payload_without_hash: dict[str, Any]) -> str:
@@ -124,10 +130,24 @@ def regenerate_index(atos_dir: Path, index_path: Path) -> list[ActRecord]:
         ],
     }
     index_path.parent.mkdir(parents=True, exist_ok=True)
-    index_path.write_text(
-        json.dumps(index_payload, indent=2, ensure_ascii=False) + "\n",
-        encoding="utf-8",
-    )
+    rendered = json.dumps(index_payload, indent=2, ensure_ascii=False) + "\n"
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=index_path.parent,
+            prefix=".indice.",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp_fh:
+            tmp_path = Path(tmp_fh.name)
+            tmp_fh.write(rendered)
+        os.replace(tmp_path, index_path)
+    except Exception:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
     return chain
 
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Self
 from unittest.mock import patch
 
 import pytest
@@ -341,3 +342,75 @@ def test_index_regeneration_failure_rolls_back_act_and_dest_and_retry_converges(
     assert len(load_chain(atos_dir)) == 1
     index_data = json.loads((tmp_path / "ledger" / "indice.json").read_text(encoding="utf-8"))
     assert index_data["count"] == 1
+
+
+def test_real_write_failure_in_regenerate_index_preserves_previous_index(
+    tmp_path: Path,
+) -> None:
+    _setup_portas(tmp_path)
+    atos_dir = tmp_path / "ledger" / "atos"
+    index_path = tmp_path / "ledger" / "indice.json"
+
+    append_act(
+        atos_dir,
+        index_path,
+        kind="genesis",
+        ciclo="ciclo-real-002",
+        emissor="dexter",
+        receptor="all",
+        unit_id="g-1",
+        act_id="ato-0001-genesis",
+    )
+    previous_index = index_path.read_text(encoding="utf-8")
+
+    outbox_file = tmp_path / "portas" / "gemini" / "porta-saida" / "u-001.txt"
+    outbox_file.write_text(_make_valid_unit(), encoding="utf-8")
+
+    with (
+        patch("bilateral_ultra.daemon.os.replace", side_effect=OSError("replace failed")),
+        pytest.raises(OSError, match="replace failed"),
+    ):
+        process_once(tmp_path)
+
+    assert index_path.read_text(encoding="utf-8") == previous_index
+    assert list(index_path.parent.glob(".indice.*.tmp")) == []
+    assert outbox_file.exists()
+    assert not (tmp_path / "portas" / "gpt" / "porta-entrada" / "u-001.txt").exists()
+    assert len(list(atos_dir.glob("*.json"))) == 1
+
+    acts = process_once(tmp_path)
+    assert len(acts) == 1
+    assert len(load_chain(atos_dir)) == 2
+    assert json.loads(index_path.read_text(encoding="utf-8"))["count"] == 2
+
+
+def test_real_write_failure_in_write_exclusive_cleans_partial(tmp_path: Path) -> None:
+    from bilateral_ultra.daemon import _write_exclusive
+
+    target = tmp_path / "partial.txt"
+    real_open = Path.open
+
+    class _FailingWriter:
+        def __init__(self, inner: object) -> None:
+            self._inner = inner
+
+        def write(self, data: str) -> int:
+            raise OSError("disk write error")
+
+        def __enter__(self) -> Self:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            self._inner.__exit__(*args)  # type: ignore[attr-defined]
+
+    def _failing_open(self: Path, *args: object, **kwargs: object) -> object:
+        fh = real_open(self, *args, **kwargs)  # type: ignore[arg-type]
+        return _FailingWriter(fh)
+
+    with (
+        patch.object(Path, "open", _failing_open),
+        pytest.raises(OSError, match="disk write error"),
+    ):
+        _write_exclusive(target, "hello")
+
+    assert not target.exists()
