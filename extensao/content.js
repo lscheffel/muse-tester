@@ -1,11 +1,21 @@
 (function () {
   "use strict";
 
-  const { createStabilityTracker } = globalThis.BilateralExtractor;
+  const {
+    CLOSING_SEAL,
+    findAssistantBlocks,
+    extractCandidateUnit,
+    createStabilityTracker
+  } = globalThis.BilateralExtractor;
+
   const tracker = createStabilityTracker();
-  const DEBOUNCE_MS = 1200;
+  const DEBOUNCE_MS = 800;
   const HEALTH_INTERVAL_MS = 30000;
   let timerId = null;
+
+  let healthState = "verificando host...";
+  let healthColor = "#6b7280";
+  let captureState = "observando";
 
   function ensureBadge() {
     let badge = document.getElementById("bilateral-ultra-badge");
@@ -21,37 +31,63 @@
     return badge;
   }
 
-  function setBadge(stateText, color) {
+  function renderBadge() {
     const badge = ensureBadge();
-    badge.textContent = `Bilateral Ultra: ${stateText}`;
-    badge.style.borderColor = color || "#374151";
+    badge.textContent = `Bilateral Ultra: ${captureState} · ${healthState}`;
+    badge.style.borderColor = healthColor;
   }
 
   function checkHostHealth() {
     chrome.runtime.sendMessage({ type: "PING_HOST" }, (response) => {
       if (chrome.runtime.lastError || !response) {
-        setBadge("host offline", "#ef4444");
-        return;
-      }
-      if (response.status === "ok") {
-        setBadge("observando (host ok)", "#3b82f6");
+        healthState = "host offline";
+        healthColor = "#ef4444";
+      } else if (response.status === "ok") {
+        healthState = "host ok";
+        healthColor = "#3b82f6";
       } else if (response.status === "nao_configurado") {
-        setBadge("host nao configurado", "#f59e0b");
+        healthState = "host nao configurado";
+        healthColor = "#f59e0b";
       } else {
-        setBadge("host offline", "#ef4444");
+        healthState = "host offline";
+        healthColor = "#ef4444";
       }
+      renderBadge();
     });
   }
 
+  function scheduleScan() {
+    if (timerId !== null) clearTimeout(timerId);
+    timerId = setTimeout(scanAssistantMessages, DEBOUNCE_MS);
+  }
+
   function scanAssistantMessages() {
-    const blocks = document.querySelectorAll('[data-message-author-role="assistant"]');
+    const blocks = findAssistantBlocks(document);
+    if (blocks.length === 0) {
+      const pageText = (document.body && (document.body.innerText || document.body.textContent)) || "";
+      if (pageText.includes(CLOSING_SEAL)) {
+        captureState = "seletor nao encontrado";
+        renderBadge();
+      }
+      return;
+    }
+
+    let needsReschedule = false;
     blocks.forEach((el, idx) => {
-      const key = el.getAttribute("data-message-id") || `assistant-${idx}`;
+      const key =
+        el.getAttribute("data-turn-key") ||
+        el.getAttribute("data-message-id") ||
+        `assistant-${idx}`;
       const text = (el.innerText || el.textContent || "").trim();
       if (!text) return;
 
       const res = tracker.checkStable(key, text);
-      if (!res.stable) return;
+      if (!res.stable) {
+        if (res.reason === "streaming_or_changed" && extractCandidateUnit(text)) {
+          needsReschedule = true;
+        }
+        return;
+      }
 
       chrome.runtime.sendMessage(
         {
@@ -62,34 +98,42 @@
         },
         (response) => {
           if (chrome.runtime.lastError || !response) {
-            setBadge("host offline", "#ef4444");
+            healthState = "host offline";
+            healthColor = "#ef4444";
+            renderBadge();
             return;
           }
           if (response.status === "capturada" || response.status === "duplicada") {
             tracker.markCaptured(res.contentHash);
-            setBadge(`capturada (${res.candidate.unitId})`, "#10b981");
+            captureState = `capturada (${res.candidate.unitId})`;
+            healthColor = "#10b981";
           } else if (response.status === "defeito") {
             tracker.markCaptured(res.contentHash);
-            setBadge(`defeito devolvido (${res.candidate.unitId})`, "#f59e0b");
+            captureState = `defeito devolvido (${res.candidate.unitId})`;
+            healthColor = "#f59e0b";
           } else if (response.status === "rejeitada") {
-            setBadge(`rejeitada (${res.candidate.unitId})`, "#ef4444");
+            captureState = `rejeitada (${res.candidate.unitId})`;
+            healthColor = "#ef4444";
           } else if (response.status === "nao_configurado") {
-            setBadge("host nao configurado", "#f59e0b");
+            healthState = "host nao configurado";
+            healthColor = "#f59e0b";
           } else {
-            setBadge("host offline", "#ef4444");
+            healthState = "host offline";
+            healthColor = "#ef4444";
           }
+          renderBadge();
         }
       );
     });
+
+    if (needsReschedule) {
+      scheduleScan();
+    }
   }
 
-  function scheduleScan() {
-    if (timerId !== null) clearTimeout(timerId);
-    timerId = setTimeout(scanAssistantMessages, DEBOUNCE_MS);
-  }
-
-  setBadge("verificando host...", "#6b7280");
+  renderBadge();
   checkHostHealth();
+  scanAssistantMessages();
   setInterval(checkHostHealth, HEALTH_INTERVAL_MS);
 
   const observer = new MutationObserver(scheduleScan);

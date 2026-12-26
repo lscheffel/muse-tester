@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 const {
   CLOSING_SEAL,
+  findAssistantBlocks,
   extractCandidateUnit,
   createStabilityTracker
 } = require("../extensao/extractor.js");
@@ -110,4 +111,42 @@ test("service_worker distinguishes rejeitada/defeito/capturada and serializes co
   nextNativeResponse = { ok: false, code: "not_configured", error: "empty" };
   const ping = await handlePingHost();
   assert.equal(ping.status, "nao_configurado");
+});
+
+test("extractCandidateUnit tolerates markdown json fence around envelope", () => {
+  const unit = makeUnitText();
+  const [jsonPart, ...rest] = unit.split(`\n${CLOSING_SEAL}`);
+  const fenced = `\`\`\`json\n${jsonPart}\n\`\`\`\n${CLOSING_SEAL}${rest.join("")}`;
+  const res = extractCandidateUnit(fenced);
+  assert.ok(res);
+  assert.equal(res.unitId, "u-dom-001");
+});
+
+test("findAssistantBlocks uses layered selector data-conversation-role and integrates with tracker", () => {
+  const unit = makeUnitText();
+  const fakeDoc = {
+    querySelectorAll(sel) {
+      if (sel === '[data-conversation-role="assistant"]') {
+        return [{ getAttribute: () => "turn-1", innerText: unit }];
+      }
+      return [];
+    }
+  };
+
+  const blocks = findAssistantBlocks(fakeDoc);
+  assert.equal(blocks.length, 1);
+
+  const tracker = createStabilityTracker();
+  const first = tracker.checkStable("turn-1", blocks[0].innerText);
+  assert.equal(first.stable, false);
+  assert.equal(first.reason, "streaming_or_changed");
+
+  const second = tracker.checkStable("turn-1", blocks[0].innerText);
+  assert.equal(second.stable, true);
+  assert.equal(second.candidate.unitId, "u-dom-001");
+});
+
+test("findAssistantBlocks returns empty when no selector matches", () => {
+  const emptyDoc = { querySelectorAll: () => [] };
+  assert.deepEqual(findAssistantBlocks(emptyDoc), []);
 });

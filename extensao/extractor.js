@@ -8,6 +8,11 @@
   "use strict";
 
   const CLOSING_SEAL = "---SELO-FECHAMENTO---";
+  const ASSISTANT_SELECTORS = [
+    '[data-conversation-role="assistant"]',
+    '[data-message-author-role="assistant"]',
+    '[data-local-conversation-final-assistant="true"]'
+  ];
   const REQUIRED_FIELDS = [
     "id",
     "ciclo",
@@ -28,10 +33,13 @@
     if (sealIndex === -1) return null;
 
     const beforeSeal = rawText.slice(0, sealIndex).trim();
-    const firstBrace = beforeSeal.indexOf("{");
+    const cleanedBeforeSeal = beforeSeal
+      .replace(/```(?:json)?\s*([\s\S]*?)\s*```/gi, "$1")
+      .trim();
+    const firstBrace = cleanedBeforeSeal.indexOf("{");
     if (firstBrace === -1) return null;
 
-    const jsonSlice = beforeSeal.slice(firstBrace);
+    const jsonSlice = cleanedBeforeSeal.slice(firstBrace);
     let parsed;
     try {
       parsed = JSON.parse(jsonSlice);
@@ -103,9 +111,22 @@
     };
   }
 
+  function findAssistantBlocks(doc) {
+    if (!doc || typeof doc.querySelectorAll !== "function") return [];
+    for (const selector of ASSISTANT_SELECTORS) {
+      const nodes = doc.querySelectorAll(selector);
+      if (nodes && nodes.length > 0) {
+        return Array.from(nodes);
+      }
+    }
+    return [];
+  }
+
   return {
     CLOSING_SEAL,
+    ASSISTANT_SELECTORS,
     REQUIRED_FIELDS,
+    findAssistantBlocks,
     extractCandidateUnit,
     simpleHash,
     createStabilityTracker
