@@ -38,6 +38,12 @@ def _canonical_json(data: dict[str, Any]) -> str:
     return json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
+def _write_exclusive(path: Path, content: str) -> None:
+    """Atomically create a new file; raise FileExistsError if it already exists."""
+    with path.open("x", encoding="utf-8") as fh:
+        fh.write(content)
+
+
 def compute_act_hash(payload_without_hash: dict[str, Any]) -> str:
     """Compute deterministic SHA-256 hash for an act payload."""
     return hashlib.sha256(_canonical_json(payload_without_hash).encode("utf-8")).hexdigest()
@@ -165,24 +171,33 @@ def append_act(
     record = ActRecord(act_hash=act_hash, **body)
 
     target_file = atos_dir / f"{resolved_act_id}.json"
-    if target_file.exists():
-        raise FileExistsError(f"Refusing to overwrite existing act: {target_file}")
-    target_file.write_text(
-        json.dumps(asdict(record), indent=2, ensure_ascii=False) + "\n",
-        encoding="utf-8",
-    )
-    regenerate_index(atos_dir, index_path)
+    try:
+        _write_exclusive(
+            target_file,
+            json.dumps(asdict(record), indent=2, ensure_ascii=False) + "\n",
+        )
+    except FileExistsError as exc:
+        raise FileExistsError(f"Refusing to overwrite existing act: {target_file}") from exc
+
+    try:
+        regenerate_index(atos_dir, index_path)
+    except Exception:
+        target_file.unlink(missing_ok=True)
+        raise
     return record
 
 
-def _unique_defect_path(inbox: Path, original_name: str) -> Path:
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
-    suffix = uuid.uuid4().hex[:8]
-    candidate = inbox / f"DEFECT-{stamp}-{suffix}-{original_name}"
-    while candidate.exists():
+def _write_unique_defect(inbox: Path, original_name: str, content: str) -> Path:
+    inbox.mkdir(parents=True, exist_ok=True)
+    while True:
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
         suffix = uuid.uuid4().hex[:8]
         candidate = inbox / f"DEFECT-{stamp}-{suffix}-{original_name}"
-    return candidate
+        try:
+            _write_exclusive(candidate, content)
+            return candidate
+        except FileExistsError:
+            continue
 
 
 def _return_defect(
@@ -197,11 +212,10 @@ def _return_defect(
     ciclo: str,
     unit_id: str,
 ) -> ActRecord:
-    inbox.mkdir(parents=True, exist_ok=True)
-    returned_file = _unique_defect_path(inbox, unit_file.name)
-    returned_file.write_text(
+    returned_file = _write_unique_defect(
+        inbox,
+        unit_file.name,
         f"[DEFECT] {defect_msg}\n\n{raw_text}",
-        encoding="utf-8",
     )
     try:
         act = append_act(
@@ -303,7 +317,9 @@ def process_once(
             receptor_inbox = portas_dir / envelope.receptor / "porta-entrada"
             receptor_inbox.mkdir(parents=True, exist_ok=True)
             dest_file = receptor_inbox / unit_file.name
-            if dest_file.exists():
+            try:
+                _write_exclusive(dest_file, raw_text)
+            except FileExistsError:
                 recorded.append(
                     _return_defect(
                         inbox=inbox,
@@ -321,8 +337,6 @@ def process_once(
                     )
                 )
                 continue
-
-            dest_file.write_text(raw_text, encoding="utf-8")
             try:
                 act = append_act(
                     atos_dir,

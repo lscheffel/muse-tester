@@ -311,3 +311,33 @@ def test_disallowed_emissor_dir_ignored(tmp_path: Path) -> None:
 
     assert acts == []
     assert not (tmp_path / "portas" / "gpt" / "porta-entrada" / "u-rogue.txt").exists()
+
+
+def test_index_regeneration_failure_rolls_back_act_and_dest_and_retry_converges(
+    tmp_path: Path,
+) -> None:
+    _setup_portas(tmp_path)
+    outbox_file = tmp_path / "portas" / "gemini" / "porta-saida" / "u-001.txt"
+    outbox_file.write_text(_make_valid_unit(), encoding="utf-8")
+
+    with (
+        patch("bilateral_ultra.daemon.regenerate_index", side_effect=OSError("index write error")),
+        pytest.raises(OSError, match="index write error"),
+    ):
+        process_once(tmp_path)
+
+    atos_dir = tmp_path / "ledger" / "atos"
+    dest_file = tmp_path / "portas" / "gpt" / "porta-entrada" / "u-001.txt"
+    assert outbox_file.exists()
+    assert not dest_file.exists()
+    assert list(atos_dir.glob("*.json")) == []
+    assert not (tmp_path / "ledger" / "indice.json").exists()
+
+    acts = process_once(tmp_path)
+    assert len(acts) == 1
+    assert acts[0].kind == "transport"
+    assert not outbox_file.exists()
+    assert dest_file.exists()
+    assert len(load_chain(atos_dir)) == 1
+    index_data = json.loads((tmp_path / "ledger" / "indice.json").read_text(encoding="utf-8"))
+    assert index_data["count"] == 1
