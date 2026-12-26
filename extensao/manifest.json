@@ -1,0 +1,28 @@
+{
+  "manifest_version": 3,
+  "name": "Bilateral Ultra — Porta ChatGPT",
+  "version": "0.1.0",
+  "description": "Observa o DOM do ChatGPT, detecta unidades Bilateral Ultra com selo de fechamento e entrega ao daemon local via Native Messaging.",
+  "permissions": [
+    "nativeMessaging",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://chatgpt.com/*"
+  ],
+  "background": {
+    "service_worker": "service_worker.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://chatgpt.com/*"
+      ],
+      "js": [
+        "extractor.js",
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

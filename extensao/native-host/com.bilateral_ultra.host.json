@@ -1,0 +1,9 @@
+{
+  "name": "com.bilateral_ultra.host",
+  "description": "Bilateral Ultra Native Messaging Host",
+  "path": "C:\\caminho\\para\\muse-tester\\extensao\\native-host\\run_host.bat",
+  "type": "stdio",
+  "allowed_origins": [
+    "chrome-extension://SUBSTITUA_PELO_ID_DA_EXTENSAO_NO_EDGE/"
+  ]
+}
