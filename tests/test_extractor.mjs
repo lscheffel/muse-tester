@@ -9,6 +9,7 @@ const {
   extractAssistantText,
   hasSealOutsideUserBubble,
   extractCandidateUnit,
+  detectMissingSealCandidate,
   createStabilityTracker
 } = require("../extensao/extractor.js");
 
@@ -185,4 +186,29 @@ test("hasSealOutsideUserBubble ignores seal inside user bubble", () => {
       sel === '[data-user-message-bubble="true"]' ? [{ innerText: userUnit }] : []
   };
   assert.equal(hasSealOutsideUserBubble(docOnlyUser), false);
+});
+
+test("detectMissingSealCandidate names defect without capturing and late seal captures", () => {
+  const fullUnit = makeUnitText({ id: "u-late-001" });
+  const withoutSeal = fullUnit.split(`\n${CLOSING_SEAL}`)[0];
+
+  assert.equal(extractCandidateUnit(withoutSeal), null);
+  const missing = detectMissingSealCandidate(withoutSeal);
+  assert.deepEqual(missing, { unitId: "u-late-001" });
+
+  const tracker = createStabilityTracker();
+  assert.equal(tracker.checkStable("k1", withoutSeal).reason, "streaming_or_changed");
+  assert.equal(tracker.checkStable("k1", withoutSeal).reason, "no_valid_candidate");
+
+  // Late seal arrives
+  assert.equal(tracker.checkStable("k1", fullUnit).reason, "streaming_or_changed");
+  const stable = tracker.checkStable("k1", fullUnit);
+  assert.equal(stable.stable, true);
+  assert.equal(stable.candidate.unitId, "u-late-001");
+  tracker.markCaptured(stable.contentHash);
+
+  const dup = tracker.checkStable("k1", fullUnit);
+  assert.equal(dup.stable, false);
+  assert.equal(dup.reason, "duplicate");
+  assert.equal(dup.unitId, "u-late-001");
 });

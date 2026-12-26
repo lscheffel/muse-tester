@@ -6,6 +6,7 @@
     extractAssistantText,
     hasSealOutsideUserBubble,
     extractCandidateUnit,
+    detectMissingSealCandidate,
     createStabilityTracker
   } = globalThis.BilateralExtractor;
 
@@ -15,6 +16,7 @@
   let timerId = null;
   let healthIntervalId = null;
   let observer = null;
+  let lastPathname = typeof location !== "undefined" ? location.pathname : "";
 
   function isContextValid() {
     return typeof chrome !== "undefined" && Boolean(chrome.runtime && chrome.runtime.id);
@@ -77,14 +79,25 @@
     }
   }
 
+  function resetOnSpaNavigation() {
+    if (typeof location === "undefined") return;
+    if (location.pathname !== lastPathname) {
+      lastPathname = location.pathname;
+      captureState = "observando";
+      renderBadge();
+    }
+  }
+
   function scheduleScan() {
     if (teardownIfInvalid()) return;
+    resetOnSpaNavigation();
     if (timerId !== null) clearTimeout(timerId);
     timerId = setTimeout(scanAssistantMessages, DEBOUNCE_MS);
   }
 
   function scanAssistantMessages() {
     if (teardownIfInvalid()) return;
+    resetOnSpaNavigation();
     const blocks = findAssistantBlocks(document);
     if (blocks.length === 0) {
       if (hasSealOutsideUserBubble(document)) {
@@ -112,6 +125,16 @@
       if (!res.stable) {
         if (res.reason === "streaming_or_changed" && extractCandidateUnit(text)) {
           needsReschedule = true;
+        } else if (res.reason === "no_valid_candidate") {
+          const missingSeal = detectMissingSealCandidate(text);
+          if (missingSeal) {
+            captureState = `defeito: envelope sem selo (${missingSeal.unitId})`;
+            healthColor = "#f59e0b";
+            renderBadge();
+          }
+        } else if (res.reason === "duplicate" && res.unitId) {
+          captureState = `ja capturada (${res.unitId})`;
+          renderBadge();
         }
         return;
       }
@@ -130,9 +153,13 @@
             renderBadge();
             return;
           }
-          if (response.status === "capturada" || response.status === "duplicada") {
+          if (response.status === "capturada") {
             tracker.markCaptured(res.contentHash);
             captureState = `capturada (${res.candidate.unitId})`;
+            healthColor = "#10b981";
+          } else if (response.status === "duplicada") {
+            tracker.markCaptured(res.contentHash);
+            captureState = `ja capturada (${res.candidate.unitId})`;
             healthColor = "#10b981";
           } else if (response.status === "defeito") {
             tracker.markCaptured(res.contentHash);

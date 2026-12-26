@@ -84,6 +84,36 @@
     return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16).padStart(14, "0");
   }
 
+  function detectMissingSealCandidate(rawText) {
+    if (typeof rawText !== "string" || rawText.includes(CLOSING_SEAL)) return null;
+    const cleaned = rawText
+      .replace(/```(?:json)?\s*([\s\S]*?)\s*```/gi, "$1")
+      .trim();
+    const firstBrace = cleaned.indexOf("{");
+    const lastBrace = cleaned.lastIndexOf("}");
+    if (firstBrace === -1 || lastBrace <= firstBrace) return null;
+
+    let parsed;
+    try {
+      parsed = JSON.parse(cleaned.slice(firstBrace, lastBrace + 1));
+    } catch {
+      return null;
+    }
+
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return null;
+    }
+    if (
+      typeof parsed.id === "string" &&
+      parsed.id.trim() &&
+      typeof parsed.ciclo === "string" &&
+      typeof parsed.emissor === "string"
+    ) {
+      return { unitId: parsed.id };
+    }
+    return null;
+  }
+
   function createStabilityTracker() {
     const lastSeen = new Map();
     const capturedHashes = new Set();
@@ -101,7 +131,12 @@
         }
         const contentHash = simpleHash(candidate.unitText);
         if (capturedHashes.has(contentHash)) {
-          return { stable: false, reason: "duplicate", contentHash };
+          return {
+            stable: false,
+            reason: "duplicate",
+            contentHash,
+            unitId: candidate.unitId
+          };
         }
         return { stable: true, candidate, contentHash };
       },
@@ -182,6 +217,7 @@
     hasSealOutsideUserBubble,
     findAssistantBlocks,
     extractCandidateUnit,
+    detectMissingSealCandidate,
     simpleHash,
     createStabilityTracker
   };
