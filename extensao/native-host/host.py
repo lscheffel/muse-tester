@@ -53,10 +53,20 @@ def handle_message(
     bilateral_root: Path,
     allowed_extension_ids: frozenset[str] = DEFAULT_ALLOWED_EXTENSIONS,
 ) -> dict[str, Any]:
-    """Validate extension origin and unit envelope, write to gpt/porta-saida, and run daemon."""
+    """Validate extension origin (fail-closed) and unit envelope, write to gpt/porta-saida, and run daemon."""
+    if not allowed_extension_ids:
+        return {
+            "ok": False,
+            "code": "not_configured",
+            "error": "Allowlist not configured (BILATERAL_ALLOWED_EXTENSION_IDS is empty); failing closed",
+        }
+
     ext_id = payload.get("extension_id")
-    if allowed_extension_ids and ext_id not in allowed_extension_ids:
-        return {"ok": False, "error": f"Unauthorized extension_id: {ext_id!r}"}
+    if ext_id not in allowed_extension_ids:
+        return {"ok": False, "code": "unauthorized", "error": f"Unauthorized extension_id: {ext_id!r}"}
+
+    if payload.get("type") == "PING":
+        return {"ok": True, "kind": "pong", "bilateral_root": str(bilateral_root)}
 
     unit_text = payload.get("unit_text")
     if not isinstance(unit_text, str) or not unit_text.strip():

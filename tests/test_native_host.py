@@ -76,11 +76,41 @@ def test_unauthorized_extension_id_rejected(tmp_path: Path) -> None:
     assert "Unauthorized" in res["error"]
 
 
+def test_empty_allowlist_fails_closed(tmp_path: Path) -> None:
+    _setup_portas(tmp_path)
+    res = handle_message(
+        {"extension_id": "ext-123", "unit_text": _make_unit()},
+        bilateral_root=tmp_path,
+        allowed_extension_ids=frozenset(),
+    )
+    assert res["ok"] is False
+    assert res["code"] == "not_configured"
+
+
+def test_ping_health_check_ok_and_fail_closed(tmp_path: Path) -> None:
+    res_fail = handle_message(
+        {"type": "PING", "extension_id": "ext-123"},
+        bilateral_root=tmp_path,
+        allowed_extension_ids=frozenset(),
+    )
+    assert res_fail["ok"] is False
+    assert res_fail["code"] == "not_configured"
+
+    res_ok = handle_message(
+        {"type": "PING", "extension_id": "ext-123"},
+        bilateral_root=tmp_path,
+        allowed_extension_ids=frozenset({"ext-123"}),
+    )
+    assert res_ok["ok"] is True
+    assert res_ok["kind"] == "pong"
+
+
 def test_emissor_not_gpt_rejected(tmp_path: Path) -> None:
     _setup_portas(tmp_path)
     res = handle_message(
         {"extension_id": "ext-123", "unit_text": _make_unit(emissor="gemini")},
         bilateral_root=tmp_path,
+        allowed_extension_ids=frozenset({"ext-123"}),
     )
     assert res["ok"] is False
     assert "Origin mismatch" in res["error"]
@@ -91,6 +121,7 @@ def test_missing_seal_rejected(tmp_path: Path) -> None:
     res = handle_message(
         {"extension_id": "ext-123", "unit_text": '{"id": "u-1"}'},
         bilateral_root=tmp_path,
+        allowed_extension_ids=frozenset({"ext-123"}),
     )
     assert res["ok"] is False
     assert "Envelope validation failed" in res["error"]
@@ -102,6 +133,7 @@ def test_nested_envelope_rejected(tmp_path: Path) -> None:
     res = handle_message(
         {"extension_id": "ext-123", "unit_text": nested},
         bilateral_root=tmp_path,
+        allowed_extension_ids=frozenset({"ext-123"}),
     )
     assert res["ok"] is False
     assert "Missing required field" in res["error"]
@@ -112,6 +144,7 @@ def test_id_traversal_rejected(tmp_path: Path) -> None:
     res = handle_message(
         {"extension_id": "ext-123", "unit_text": _make_unit(unit_id="../escape")},
         bilateral_root=tmp_path,
+        allowed_extension_ids=frozenset({"ext-123"}),
     )
     assert res["ok"] is False
     assert "Unsafe unit id" in res["error"]
@@ -122,6 +155,7 @@ def test_receptor_traversal_rejected(tmp_path: Path) -> None:
     res = handle_message(
         {"extension_id": "ext-123", "unit_text": _make_unit(receptor="../gemini")},
         bilateral_root=tmp_path,
+        allowed_extension_ids=frozenset({"ext-123"}),
     )
     assert res["ok"] is False
     assert "disallowed receptor" in res["error"]
@@ -132,6 +166,7 @@ def test_abbreviated_hash_rejected(tmp_path: Path) -> None:
     res = handle_message(
         {"extension_id": "ext-123", "unit_text": _make_unit(commit_sha="57f4cb59")},
         bilateral_root=tmp_path,
+        allowed_extension_ids=frozenset({"ext-123"}),
     )
     assert res["ok"] is False
     assert "commit_sha" in res["error"]
@@ -145,6 +180,7 @@ def test_destination_collision_handled_as_defect(tmp_path: Path) -> None:
     res = handle_message(
         {"extension_id": "ext-123", "unit_text": _make_unit()},
         bilateral_root=tmp_path,
+        allowed_extension_ids=frozenset({"ext-123"}),
     )
     assert res["ok"] is True
     assert res["kind"] == "defect"
@@ -154,7 +190,11 @@ def test_destination_collision_handled_as_defect(tmp_path: Path) -> None:
 def test_duplicate_recapture_idempotent(tmp_path: Path) -> None:
     _setup_portas(tmp_path)
     unit = _make_unit()
-    res1 = handle_message({"extension_id": "ext-123", "unit_text": unit}, bilateral_root=tmp_path)
+    res1 = handle_message(
+        {"extension_id": "ext-123", "unit_text": unit},
+        bilateral_root=tmp_path,
+        allowed_extension_ids=frozenset({"ext-123"}),
+    )
     assert res1["ok"] is True
     assert res1["duplicate"] is False
 
@@ -162,7 +202,11 @@ def test_duplicate_recapture_idempotent(tmp_path: Path) -> None:
     (tmp_path / "portas" / "gpt" / "porta-saida" / "u-gpt-001.txt").write_text(
         unit, encoding="utf-8"
     )
-    res2 = handle_message({"extension_id": "ext-123", "unit_text": unit}, bilateral_root=tmp_path)
+    res2 = handle_message(
+        {"extension_id": "ext-123", "unit_text": unit},
+        bilateral_root=tmp_path,
+        allowed_extension_ids=frozenset({"ext-123"}),
+    )
     assert res2["ok"] is True
     assert res2["duplicate"] is True
     assert len(load_chain(tmp_path / "ledger" / "atos")) == 1

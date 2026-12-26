@@ -4,6 +4,7 @@
   const { createStabilityTracker } = globalThis.BilateralExtractor;
   const tracker = createStabilityTracker();
   const DEBOUNCE_MS = 1200;
+  const HEALTH_INTERVAL_MS = 30000;
   let timerId = null;
 
   function ensureBadge() {
@@ -24,6 +25,22 @@
     const badge = ensureBadge();
     badge.textContent = `Bilateral Ultra: ${stateText}`;
     badge.style.borderColor = color || "#374151";
+  }
+
+  function checkHostHealth() {
+    chrome.runtime.sendMessage({ type: "PING_HOST" }, (response) => {
+      if (chrome.runtime.lastError || !response) {
+        setBadge("host offline", "#ef4444");
+        return;
+      }
+      if (response.status === "ok") {
+        setBadge("observando (host ok)", "#3b82f6");
+      } else if (response.status === "nao_configurado") {
+        setBadge("host nao configurado", "#f59e0b");
+      } else {
+        setBadge("host offline", "#ef4444");
+      }
+    });
   }
 
   function scanAssistantMessages() {
@@ -54,6 +71,10 @@
           } else if (response.status === "defeito") {
             tracker.markCaptured(res.contentHash);
             setBadge(`defeito devolvido (${res.candidate.unitId})`, "#f59e0b");
+          } else if (response.status === "rejeitada") {
+            setBadge(`rejeitada (${res.candidate.unitId})`, "#ef4444");
+          } else if (response.status === "nao_configurado") {
+            setBadge("host nao configurado", "#f59e0b");
           } else {
             setBadge("host offline", "#ef4444");
           }
@@ -67,7 +88,10 @@
     timerId = setTimeout(scanAssistantMessages, DEBOUNCE_MS);
   }
 
-  setBadge("observando", "#3b82f6");
+  setBadge("verificando host...", "#6b7280");
+  checkHostHealth();
+  setInterval(checkHostHealth, HEALTH_INTERVAL_MS);
+
   const observer = new MutationObserver(scheduleScan);
   observer.observe(document.body, { childList: true, subtree: true, characterData: true });
 })();

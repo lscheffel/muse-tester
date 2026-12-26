@@ -63,3 +63,51 @@ test("createStabilityTracker requires two identical readings and deduplicates", 
   assert.equal(r3.stable, false);
   assert.equal(r3.reason, "duplicate");
 });
+
+test("service_worker distinguishes rejeitada/defeito/capturada and serializes concurrent captures", async () => {
+  const store = {};
+  let nativeCalls = 0;
+  let nextNativeResponse = { ok: false, error: "bad_envelope" };
+
+  globalThis.chrome = {
+    runtime: {
+      id: "ext-test",
+      onMessage: { addListener: () => {} },
+      sendNativeMessage: async () => {
+        nativeCalls += 1;
+        return nextNativeResponse;
+      }
+    },
+    storage: {
+      local: {
+        get: async (k) => ({ [k]: store[k] }),
+        set: async (obj) => Object.assign(store, obj)
+      }
+    }
+  };
+
+  const { handleCaptureUnit, handlePingHost } = require("../extensao/service_worker.js");
+
+  // 1. Rejection does NOT persist hash and returns 'rejeitada'
+  const rej = await handleCaptureUnit({
+    unitId: "u-1",
+    unitText: makeUnitText(),
+    contentHash: "hash-1"
+  });
+  assert.equal(rej.status, "rejeitada");
+  assert.equal(store.captured_hashes_v1, undefined);
+
+  // 2. Concurrent capture for same hash serializes and sends only 1 native call
+  nextNativeResponse = { ok: true, kind: "transport", act_id: "ato-0002" };
+  const [c1, c2] = await Promise.all([
+    handleCaptureUnit({ unitId: "u-1", unitText: makeUnitText(), contentHash: "hash-1" }),
+    handleCaptureUnit({ unitId: "u-1", unitText: makeUnitText(), contentHash: "hash-1" })
+  ]);
+  assert.equal(nativeCalls, 2); // 1 from rej + 1 from concurrent pair
+  assert.deepEqual([c1.status, c2.status].sort(), ["capturada", "duplicada"]);
+
+  // 3. Ping host reports not_configured when host returns code=not_configured
+  nextNativeResponse = { ok: false, code: "not_configured", error: "empty" };
+  const ping = await handlePingHost();
+  assert.equal(ping.status, "nao_configurado");
+});
